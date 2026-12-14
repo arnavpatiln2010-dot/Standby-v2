@@ -1,769 +1,1077 @@
-
 package com.arnav.standby
 
+import android.content.Context
 import android.content.Intent
 import android.net.Uri
 import android.os.Bundle
 import android.os.SystemClock
-import android.view.View
-import android.view.WindowManager
 import androidx.activity.ComponentActivity
-import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
-import androidx.compose.animation.AnimatedContent
-import androidx.compose.animation.SizeTransform
-import androidx.compose.animation.core.tween
-import androidx.compose.animation.slideInVertically
-import androidx.compose.animation.slideOutVertically
-import androidx.compose.animation.togetherWith
-import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.combinedClickable
-import androidx.compose.foundation.gestures.detectVerticalDragGestures
+import androidx.compose.foundation.gestures.detectDragGestures
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
-import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
-import java.time.LocalDateTime
-import java.time.format.DateTimeFormatter
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import org.json.JSONObject
+import java.net.HttpURLConnection
+import java.net.URL
+import java.net.URLEncoder
+import java.security.MessageDigest
+import java.security.SecureRandom
+import java.util.Base64
 import java.util.Locale
+import kotlin.math.abs
 
-private val Ink = Color(0xFF07090A)
-private val Panel = Color(0xFF111619)
-private val Silver = Color(0xFFE8ECEE)
-private val Muted = Color(0xFF899398)
-private val Green = Color(0xFF1ED760)
+private val Background = Color(0xFF090B10)
+private val Panel = Color(0xFF141923)
+private val Accent = Color(0xFFD7E2F2)
+private val Muted = Color(0xFF8792A4)
 
 class MainActivity : ComponentActivity() {
 
-    @Suppress("DEPRECATION")
-    private fun immersive() {
-        window.decorView.systemUiVisibility =
-            View.SYSTEM_UI_FLAG_FULLSCREEN or
-            View.SYSTEM_UI_FLAG_HIDE_NAVIGATION or
-            View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY or
-            View.SYSTEM_UI_FLAG_LAYOUT_STABLE or
-            View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN or
-            View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION
-    }
+    private lateinit var spotify: SpotifyClient
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
-        immersive()
+
+        spotify = SpotifyClient(this)
+        enableImmersiveMode()
+        handleSpotifyIntent(intent)
+
+        window.addFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
 
         setContent {
-            MaterialTheme(
-                colorScheme = darkColorScheme(
-                    background = Ink,
-                    surface = Panel,
-                    primary = Green,
-                    onBackground = Silver,
-                    onSurface = Silver
-                )
-            ) {
-                StandByApp(onOpenSpotify = { openSpotify() })
+            StandByApp(
+                spotify = spotify,
+                onConnectSpotify = { startActivity(spotify.createLoginIntent()) }
+            )
+        }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        handleSpotifyIntent(intent)
+    }
+
+    private fun handleSpotifyIntent(intent: Intent?) {
+        val uri = intent?.data ?: return
+        if (uri.scheme != "standby" || uri.host != "spotify-callback") return
+
+        val code = uri.getQueryParameter("code")
+        val state = uri.getQueryParameter("state")
+        val error = uri.getQueryParameter("error")
+
+        if (error != null) {
+            spotify.setMessage("Spotify login cancelled or denied.")
+            return
+        }
+
+        if (code != null && state != null) {
+            kotlinx.coroutines.MainScope().launch {
+                val success = spotify.exchangeCode(code, state)
+                if (success) {
+                    spotify.loadLibrary()
+                }
             }
         }
+    }
+
+    private fun enableImmersiveMode() {
+        @Suppress("DEPRECATION")
+        window.decorView.systemUiVisibility = (
+            android.view.View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY
+                or android.view.View.SYSTEM_UI_FLAG_FULLSCREEN
+                or android.view.View.SYSTEM_UI_FLAG_HIDE_NAVIGATION
+                or android.view.View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN
+                or android.view.View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION
+                or android.view.View.SYSTEM_UI_FLAG_LAYOUT_STABLE
+            )
     }
 
     override fun onWindowFocusChanged(hasFocus: Boolean) {
         super.onWindowFocusChanged(hasFocus)
-        if (hasFocus) immersive()
-    }
-
-    private fun openSpotify() {
-        try {
-            val intent = packageManager.getLaunchIntentForPackage("com.spotify.music")
-            if (intent != null) {
-                startActivity(intent)
-            } else {
-                startActivity(
-                    Intent(Intent.ACTION_VIEW, Uri.parse("https://open.spotify.com/"))
-                )
-            }
-        } catch (_: Exception) {
-            startActivity(
-                Intent(Intent.ACTION_VIEW, Uri.parse("https://open.spotify.com/"))
-            )
-        }
+        if (hasFocus) enableImmersiveMode()
     }
 }
 
-@OptIn(ExperimentalFoundationApi::class)
-@Composable
-private fun StandByApp(onOpenSpotify: () -> Unit) {
+private data class SpotifyItem(
+    val id: String,
+    val name: String,
+    val subtitle: String,
+    val uri: String
+)
 
-    var leftPage by rememberSaveable { mutableIntStateOf(0) }
-    var rightPage by rememberSaveable { mutableIntStateOf(0) }
+private class SpotifyClient(context: Context) {
 
-    var settings by rememberSaveable { mutableStateOf(false) }
-    var use24h by rememberSaveable { mutableStateOf(false) }
-    var showSeconds by rememberSaveable { mutableStateOf(true) }
+    companion object {
+        private const val CLIENT_ID = "aa6b1d1ccb9549e9b7db51bd03dfdd18"
+        private const val REDIRECT_URI = "standby://spotify-callback"
+        private const val AUTH_URL = "https://accounts.spotify.com/authorize"
+        private const val TOKEN_URL = "https://accounts.spotify.com/api/token"
+        private const val API_URL = "https://api.spotify.com/v1"
+    }
 
-    var running by rememberSaveable { mutableStateOf(false) }
-    var elapsedBase by rememberSaveable { mutableLongStateOf(0L) }
-    var startedAt by remember { mutableLongStateOf(0L) }
-    var elapsed by remember { mutableLongStateOf(0L) }
+    private val prefs = context.getSharedPreferences("standby_spotify", Context.MODE_PRIVATE)
 
-    val laps = remember { mutableStateListOf<String>() }
-    var now by remember { mutableStateOf(LocalDateTime.now()) }
+    var connected by mutableStateOf(prefs.getString("access_token", null) != null)
+        private set
 
-    LaunchedEffect(Unit) {
-        while (true) {
-            now = LocalDateTime.now()
-            elapsed = if (running) {
-                elapsedBase + SystemClock.elapsedRealtime() - startedAt
-            } else {
-                elapsedBase
-            }
-            delay(50)
+    var message by mutableStateOf("Connect Spotify to load your music.")
+        private set
+
+    var playlists by mutableStateOf<List<SpotifyItem>>(emptyList())
+        private set
+
+    var tracks by mutableStateOf<List<SpotifyItem>>(emptyList())
+        private set
+
+    var currentTrack by mutableStateOf("Nothing playing")
+        private set
+
+    var currentArtist by mutableStateOf("")
+        private set
+
+    var currentAlbumArt by mutableStateOf("")
+        private set
+
+    private fun encode(value: String): String =
+        URLEncoder.encode(value, "UTF-8")
+
+    private fun randomVerifier(): String {
+        val bytes = ByteArray(64)
+        SecureRandom().nextBytes(bytes)
+        return Base64.getUrlEncoder().withoutPadding().encodeToString(bytes)
+    }
+
+    private fun challenge(verifier: String): String {
+        val digest = MessageDigest.getInstance("SHA-256")
+            .digest(verifier.toByteArray(Charsets.UTF_8))
+        return Base64.getUrlEncoder().withoutPadding().encodeToString(digest)
+    }
+
+    fun createLoginIntent(): Intent {
+        val verifier = randomVerifier()
+        val state = randomVerifier().take(32)
+
+        prefs.edit()
+            .putString("pkce_verifier", verifier)
+            .putString("oauth_state", state)
+            .apply()
+
+        val scopes = listOf(
+            "playlist-read-private",
+            "playlist-read-collaborative",
+            "user-library-read",
+            "user-read-playback-state",
+            "user-read-currently-playing",
+            "user-modify-playback-state"
+        ).joinToString(" ")
+
+        val url = "$AUTH_URL" +
+            "?client_id=${encode(CLIENT_ID)}" +
+            "&response_type=code" +
+            "&redirect_uri=${encode(REDIRECT_URI)}" +
+            "&state=${encode(state)}" +
+            "&scope=${encode(scopes)}" +
+            "&code_challenge_method=S256" +
+            "&code_challenge=${encode(challenge(verifier))}"
+
+        return Intent(Intent.ACTION_VIEW, Uri.parse(url))
+    }
+
+    fun setMessage(value: String) {
+        message = value
+    }
+
+    suspend fun exchangeCode(code: String, returnedState: String): Boolean {
+        val savedState = prefs.getString("oauth_state", null)
+        val verifier = prefs.getString("pkce_verifier", null)
+
+        if (savedState == null || savedState != returnedState || verifier == null) {
+            message = "Spotify login verification failed. Try again."
+            return false
+        }
+
+        return try {
+            val body = formBody(
+                mapOf(
+                    "client_id" to CLIENT_ID,
+                    "grant_type" to "authorization_code",
+                    "code" to code,
+                    "redirect_uri" to REDIRECT_URI,
+                    "code_verifier" to verifier
+                )
+            )
+
+            val response = postToken(body)
+            saveTokens(response)
+            connected = true
+            message = "Spotify connected."
+            true
+        } catch (e: Exception) {
+            message = "Spotify login failed: ${e.message ?: "Unknown error"}"
+            false
         }
     }
 
-    BackHandler(settings || leftPage != 0 || rightPage != 0) {
-        if (settings) {
-            settings = false
+    private fun saveTokens(json: JSONObject) {
+        val access = json.getString("access_token")
+        val refresh = json.optString("refresh_token", prefs.getString("refresh_token", ""))
+        val expires = System.currentTimeMillis() +
+            json.optLong("expires_in", 3600L) * 1000L
+
+        prefs.edit()
+            .putString("access_token", access)
+            .putString("refresh_token", refresh)
+            .putLong("expires_at", expires)
+            .apply()
+    }
+
+    private fun postToken(body: String): JSONObject = tokenRequest(body)
+
+    private fun tokenRequest(body: String): JSONObject {
+        val connection = URL(TOKEN_URL).openConnection() as HttpURLConnection
+        connection.requestMethod = "POST"
+        connection.doOutput = true
+        connection.setRequestProperty(
+            "Content-Type",
+            "application/x-www-form-urlencoded"
+        )
+        connection.connectTimeout = 15000
+        connection.readTimeout = 15000
+
+        connection.outputStream.use {
+            it.write(body.toByteArray(Charsets.UTF_8))
+        }
+
+        val code = connection.responseCode
+        val stream = if (code in 200..299) {
+            connection.inputStream
         } else {
-            leftPage = 0
-            rightPage = 0
+            connection.errorStream
+        }
+
+        val text = stream?.bufferedReader()?.use { it.readText() } ?: "{}"
+        connection.disconnect()
+
+        if (code !in 200..299) {
+            throw Exception("Token request failed ($code): $text")
+        }
+        return JSONObject(text)
+    }
+
+    private fun formBody(values: Map<String, String>): String =
+        values.entries.joinToString("&") {
+            "${encode(it.key)}=${encode(it.value)}"
+        }
+
+    private suspend fun refreshAccessToken(): Boolean = withContext(Dispatchers.IO) {
+        val refresh = prefs.getString("refresh_token", null) ?: return@withContext false
+
+        try {
+            val body = formBody(
+                mapOf(
+                    "client_id" to CLIENT_ID,
+                    "grant_type" to "refresh_token",
+                    "refresh_token" to refresh
+                )
+            )
+            val response = tokenRequest(body)
+            saveTokens(response)
+            true
+        } catch (_: Exception) {
+            false
+        }
+    }
+
+    private suspend fun api(
+        path: String,
+        method: String = "GET",
+        body: String? = null,
+        retry: Boolean = true
+    ): String = withContext(Dispatchers.IO) {
+
+        var token = prefs.getString("access_token", null)
+            ?: throw Exception("Connect Spotify first.")
+
+        val expires = prefs.getLong("expires_at", 0L)
+        if (System.currentTimeMillis() >= expires - 60000L) {
+            if (refreshAccessToken()) {
+                token = prefs.getString("access_token", token) ?: token
+            }
+        }
+
+        val connection = URL("$API_URL$path").openConnection() as HttpURLConnection
+        connection.requestMethod = method
+        connection.connectTimeout = 15000
+        connection.readTimeout = 15000
+        connection.setRequestProperty("Authorization", "Bearer $token")
+
+        if (body != null) {
+            connection.doOutput = true
+            connection.setRequestProperty("Content-Type", "application/json")
+            connection.outputStream.use {
+                it.write(body.toByteArray(Charsets.UTF_8))
+            }
+        }
+
+        val code = connection.responseCode
+
+        if (code == 401 && retry) {
+            connection.disconnect()
+            if (refreshAccessToken()) {
+                return@withContext api(path, method, body, false)
+            }
+            throw Exception("Spotify session expired. Connect again.")
+        }
+
+        if (code == 204) {
+            connection.disconnect()
+            return@withContext ""
+        }
+
+        val stream = if (code in 200..299) {
+            connection.inputStream
+        } else {
+            connection.errorStream
+        }
+
+        val response = stream?.bufferedReader()?.use { it.readText() } ?: ""
+        connection.disconnect()
+
+        if (code !in 200..299) {
+            throw Exception("Spotify error $code: $response")
+        }
+
+        response
+    }
+
+    suspend fun loadLibrary() {
+        try {
+            val playlistJson = JSONObject(api("/me/playlists?limit=50"))
+            val playlistItems = playlistJson.optJSONArray("items")
+            val playlistList = mutableListOf<SpotifyItem>()
+
+            if (playlistItems != null) {
+                for (i in 0 until playlistItems.length()) {
+                    val item = playlistItems.optJSONObject(i) ?: continue
+                    playlistList.add(
+                        SpotifyItem(
+                            id = item.optString("id"),
+                            name = item.optString("name", "Playlist"),
+                            subtitle = "${item.optJSONObject("tracks")?.optInt("total", 0) ?: 0} tracks",
+                            uri = item.optString("uri")
+                        )
+                    )
+                }
+            }
+
+            val savedJson = JSONObject(api("/me/tracks?limit=50"))
+            val savedItems = savedJson.optJSONArray("items")
+            val savedList = mutableListOf<SpotifyItem>()
+
+            if (savedItems != null) {
+                for (i in 0 until savedItems.length()) {
+                    val entry = savedItems.optJSONObject(i) ?: continue
+                    val track = entry.optJSONObject("track") ?: continue
+                    val artists = track.optJSONArray("artists")
+                    val artist = if (artists != null && artists.length() > 0) {
+                        artists.optJSONObject(0)?.optString("name").orEmpty()
+                    } else ""
+
+                    savedList.add(
+                        SpotifyItem(
+                            id = track.optString("id"),
+                            name = track.optString("name", "Track"),
+                            subtitle = artist,
+                            uri = track.optString("uri")
+                        )
+                    )
+                }
+            }
+
+            playlists = playlistList
+            tracks = savedList
+            connected = true
+            message = "Your Spotify library is ready."
+            refreshCurrentlyPlaying()
+        } catch (e: Exception) {
+            message = e.message ?: "Couldn't load Spotify library."
+        }
+    }
+
+    suspend fun refreshCurrentlyPlaying() {
+        try {
+            val response = api("/me/player/currently-playing")
+            if (response.isBlank()) {
+                currentTrack = "Nothing playing"
+                currentArtist = ""
+                currentAlbumArt = ""
+                return
+            }
+
+            val root = JSONObject(response)
+            val item = root.optJSONObject("item")
+            if (item == null) {
+                currentTrack = "Nothing playing"
+                currentArtist = ""
+                currentAlbumArt = ""
+                return
+            }
+
+            currentTrack = item.optString("name", "Unknown track")
+            val artists = item.optJSONArray("artists")
+            currentArtist = if (artists != null && artists.length() > 0) {
+                artists.optJSONObject(0)?.optString("name").orEmpty()
+            } else ""
+
+            val images = item.optJSONObject("album")?.optJSONArray("images")
+            currentAlbumArt = if (images != null && images.length() > 0) {
+                images.optJSONObject(0)?.optString("url").orEmpty()
+            } else ""
+        } catch (e: Exception) {
+            message = e.message ?: "Couldn't refresh playback."
+        }
+    }
+
+    suspend fun play(uri: String) {
+        try {
+            val payload = if (uri.startsWith("spotify:playlist:")) {
+                JSONObject().put("context_uri", uri).toString()
+            } else {
+                JSONObject().put(
+                    "uris",
+                    org.json.JSONArray().put(uri)
+                ).toString()
+            }
+            api("/me/player/play", "PUT", payload)
+            message = "Playback command sent."
+            refreshCurrentlyPlaying()
+        } catch (e: Exception) {
+            message = e.message ?: "Couldn't start playback."
+        }
+    }
+
+    suspend fun playbackCommand(command: String) {
+        try {
+            val path = when (command) {
+                "pause" -> "/me/player/pause"
+                "next" -> "/me/player/next"
+                "previous" -> "/me/player/previous"
+                "play" -> "/me/player"
+                else -> return
+            }
+
+            if (command == "play") {
+                api("/me/player/play", "PUT", "{}")
+            } else {
+                api(path, if (command == "pause") "PUT" else "POST")
+            }
+            delay(500)
+            refreshCurrentlyPlaying()
+        } catch (e: Exception) {
+            message = e.message ?: "Playback command failed."
+        }
+    }
+}
+@Composable
+private fun StandByApp(
+    spotify: SpotifyClient,
+    onConnectSpotify: () -> Unit
+) {
+    var page by remember { mutableIntStateOf(0) }
+    var settingsOpen by remember { mutableStateOf(false) }
+
+    var currentTime by remember { mutableLongStateOf(System.currentTimeMillis()) }
+    var stopwatchRunning by remember { mutableStateOf(false) }
+    var stopwatchElapsed by remember { mutableLongStateOf(0L) }
+    var stopwatchStart by remember { mutableLongStateOf(0L) }
+
+    val scope = rememberCoroutineScope()
+
+    LaunchedEffect(Unit) {
+        while (true) {
+            currentTime = System.currentTimeMillis()
+            delay(1000)
+        }
+    }
+
+    LaunchedEffect(stopwatchRunning) {
+        while (stopwatchRunning) {
+            stopwatchElapsed =
+                SystemClock.elapsedRealtime() - stopwatchStart
+            delay(30)
+        }
+    }
+
+    LaunchedEffect(spotify.connected) {
+        if (spotify.connected) {
+            spotify.loadLibrary()
         }
     }
 
     BoxWithConstraints(
-        Modifier
+        modifier = Modifier
             .fillMaxSize()
-            .background(
-                Brush.linearGradient(
-                    listOf(
-                        Color(0xFF182022),
-                        Ink,
-                        Color(0xFF080A0B)
-                    )
-                )
-            )
-    ) {
-        val landscape = maxWidth > maxHeight
-        val wide = maxWidth >= 650.dp
+            .background(Background)
+            .pointerInput(page) {
+                var totalDrag = 0f
 
-        val horizontal = landscape || wide
-
-        if (horizontal) {
-            Row(
-                Modifier
-                    .fillMaxSize()
-                    .padding(12.dp),
-                horizontalArrangement = Arrangement.spacedBy(12.dp)
-            ) {
-                MusicPanel(
-                    page = leftPage,
-                    onPageChange = { leftPage = it },
-                    onOpenSpotify = onOpenSpotify,
-                    modifier = Modifier.weight(1f)
-                )
-
-                TimePanel(
-                    page = rightPage,
-                    onPageChange = { rightPage = it },
-                    now = now,
-                    use24h = use24h,
-                    showSeconds = showSeconds,
-                    running = running,
-                    elapsed = elapsed,
-                    laps = laps,
-                    onToggle = {
-                        if (running) {
-                            elapsedBase = elapsed
-                            running = false
-                        } else {
-                            startedAt = SystemClock.elapsedRealtime()
-                            running = true
-                        }
+                detectDragGestures(
+                    onDragStart = { totalDrag = 0f },
+                    onDrag = { change, dragAmount ->
+                        totalDrag += dragAmount.y
+                        change.consume()
                     },
-                    onReset = {
-                        running = false
-                        elapsedBase = 0L
-                        elapsed = 0L
-                        laps.clear()
-                    },
-                    onLap = {
-                        laps.add(formatElapsed(elapsed))
-                    },
-                    onLongPress = { settings = true },
-                    modifier = Modifier.weight(1f)
-                )
-            }
-        } else {
-            Column(
-                Modifier
-                    .fillMaxSize()
-                    .padding(12.dp),
-                verticalArrangement = Arrangement.spacedBy(12.dp)
-            ) {
-                TimePanel(
-                    page = rightPage,
-                    onPageChange = { rightPage = it },
-                    now = now,
-                    use24h = use24h,
-                    showSeconds = showSeconds,
-                    running = running,
-                    elapsed = elapsed,
-                    laps = laps,
-                    onToggle = {
-                        if (running) {
-                            elapsedBase = elapsed
-                            running = false
-                        } else {
-                            startedAt = SystemClock.elapsedRealtime()
-                            running = true
-                        }
-                    },
-                    onReset = {
-                        running = false
-                        elapsedBase = 0L
-                        elapsed = 0L
-                        laps.clear()
-                    },
-                    onLap = {
-                        laps.add(formatElapsed(elapsed))
-                    },
-                    onLongPress = { settings = true },
-                    modifier = Modifier.weight(1.1f)
-                )
-
-                MusicPanel(
-                    page = leftPage,
-                    onPageChange = { leftPage = it },
-                    onOpenSpotify = onOpenSpotify,
-                    modifier = Modifier.weight(0.9f)
-                )
-            }
-        }
-
-        // Invisible navigation zones at the actual display corners.
-        Row(
-            Modifier
-                .fillMaxWidth()
-                .align(Alignment.TopCenter),
-            horizontalArrangement = Arrangement.SpaceBetween
-        ) {
-            Box(
-                Modifier
-                    .size(48.dp)
-                    .clickable { leftPage = (leftPage + 1) % 2 }
-            )
-            Box(
-                Modifier
-                    .size(48.dp)
-                    .clickable { rightPage = (rightPage + 1) % 3 }
-            )
-        }
-
-        Row(
-            Modifier
-                .fillMaxWidth()
-                .align(Alignment.BottomCenter),
-            horizontalArrangement = Arrangement.SpaceBetween
-        ) {
-            Box(
-                Modifier
-                    .size(48.dp)
-                    .clickable { leftPage = (leftPage + 1) % 2 }
-            )
-            Box(
-                Modifier
-                    .size(48.dp)
-                    .clickable { rightPage = (rightPage + 1) % 3 }
-            )
-        }
-
-        if (settings) {
-            SettingsDialog(
-                use24h = use24h,
-                on24hChange = { use24h = it },
-                showSeconds = showSeconds,
-                onSecondsChange = { showSeconds = it },
-                onDismiss = { settings = false }
-            )
-        }
-    }
-}
-
-@Composable
-private fun VerticalPage(
-    page: Int,
-    modifier: Modifier = Modifier,
-    content: @Composable (Int) -> Unit
-) {
-    var dragAmount by remember { mutableFloatStateOf(0f) }
-
-    Box(
-        modifier.pointerInput(page) {
-            detectVerticalDragGestures(
-                onVerticalDrag = { _, amount ->
-                    dragAmount += amount
-                },
-                onDragEnd = {
-                    if (dragAmount < -45f) {
-                        contentChange(page, 1)
-                    } else if (dragAmount > 45f) {
-                        contentChange(page, -1)
-                    }
-                    dragAmount = 0f
-                },
-                onDragCancel = { dragAmount = 0f }
-            )
-        }
-    ) {
-        AnimatedContent(
-            targetState = page,
-            transitionSpec = {
-                val direction = if (targetState > initialState) -1 else 1
-                slideInVertically(
-                    animationSpec = tween(260),
-                    initialOffsetY = { it * direction }
-                ).togetherWith(
-                    slideOutVertically(
-                        animationSpec = tween(260),
-                        targetOffsetY = { -it * direction }
-                    )
-                ).using(SizeTransform(clip = true))
-            },
-            label = "vertical-page"
-        ) { target ->
-            content(target)
-        }
-    }
-}
-
-// Keeps the gesture handling separate from the animated content.
-private var pageChangeCallback: ((Int) -> Unit)? = null
-
-private fun contentChange(current: Int, direction: Int) {
-    pageChangeCallback?.invoke(direction)
-}
-
-@Composable
-private fun MusicPanel(
-    page: Int,
-    onPageChange: (Int) -> Unit,
-    onOpenSpotify: () -> Unit,
-    modifier: Modifier = Modifier
-) {
-    Surface(
-        modifier = modifier.fillMaxSize(),
-        color = Panel,
-        shape = RoundedCornerShape(28.dp),
-        border = androidx.compose.foundation.BorderStroke(
-            1.dp,
-            Color.White.copy(alpha = 0.06f)
-        )
-    ) {
-        Box(Modifier.fillMaxSize()) {
-            VerticalPage(
-                page = page,
-                modifier = Modifier.fillMaxSize()
-            ) { current ->
-                Column(
-                    Modifier
-                        .fillMaxSize()
-                        .padding(24.dp),
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.Center
-                ) {
-                    if (current == 0) {
-                        Text(
-                            "♫",
-                            color = Green,
-                            fontSize = 76.sp
-                        )
-                        Spacer(Modifier.height(22.dp))
-                        Text(
-                            "Music space",
-                            color = Silver,
-                            fontSize = 25.sp,
-                            fontWeight = FontWeight.Light
-                        )
-                        Spacer(Modifier.height(8.dp))
-                        Text(
-                            "Your soundtrack, on standby.",
-                            color = Muted,
-                            fontSize = 13.sp
-                        )
-                        Spacer(Modifier.height(28.dp))
-                        TextButton(onClick = { onPageChange(1) }) {
-                            Text(
-                                "EXPLORE SPOTIFY",
-                                color = Green,
-                                letterSpacing = 2.sp
-                            )
-                        }
-                    } else {
-                        Text(
-                            "●",
-                            color = Green,
-                            fontSize = 65.sp
-                        )
-                        Spacer(Modifier.height(18.dp))
-                        Text(
-                            "Spotify",
-                            color = Silver,
-                            fontSize = 30.sp,
-                            fontWeight = FontWeight.SemiBold
-                        )
-                        Spacer(Modifier.height(10.dp))
-                        Text(
-                            "Your playlists and music library",
-                            color = Muted,
-                            fontSize = 13.sp,
-                            textAlign = TextAlign.Center
-                        )
-                        Spacer(Modifier.height(30.dp))
-                        Button(
-                            onClick = onOpenSpotify,
-                            colors = ButtonDefaults.buttonColors(
-                                containerColor = Green,
-                                contentColor = Color.Black
-                            ),
-                            shape = RoundedCornerShape(50.dp)
-                        ) {
-                            Text(
-                                "OPEN SPOTIFY",
-                                fontWeight = FontWeight.Bold,
-                                letterSpacing = 1.sp
-                            )
+                    onDragEnd = {
+                        if (abs(totalDrag) > 55f) {
+                            page = when {
+                                totalDrag < 0 -> (page + 1).coerceAtMost(3)
+                                else -> (page - 1).coerceAtLeast(0)
+                            }
                         }
                     }
+                )
+            }
+    ) {
+        val width = maxWidth
+        val height = maxHeight
+
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(horizontal = 26.dp, vertical = 24.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.Center
+        ) {
+            when {
+                settingsOpen -> {
+                    SettingsScreen(
+                        onClose = { settingsOpen = false }
+                    )
+                }
+
+                page == 0 -> {
+                    ClockScreen(currentTime)
+                }
+
+                page == 1 -> {
+                    StopwatchScreen(
+                        elapsed = stopwatchElapsed,
+                        running = stopwatchRunning,
+                        onStart = {
+                            stopwatchStart =
+                                SystemClock.elapsedRealtime() - stopwatchElapsed
+                            stopwatchRunning = true
+                        },
+                        onPause = {
+                            stopwatchRunning = false
+                        },
+                        onReset = {
+                            stopwatchRunning = false
+                            stopwatchElapsed = 0L
+                        }
+                    )
+                }
+
+                page == 2 -> {
+                    MusicScreen(
+                        spotify = spotify,
+                        onPrevious = {
+                            scope.launch {
+                                spotify.playbackCommand("previous")
+                            }
+                        },
+                        onPlayPause = {
+                            scope.launch {
+                                spotify.playbackCommand("pause")
+                            }
+                        },
+                        onNext = {
+                            scope.launch {
+                                spotify.playbackCommand("next")
+                            }
+                        },
+                        onRefresh = {
+                            scope.launch {
+                                spotify.refreshCurrentlyPlaying()
+                            }
+                        }
+                    )
+                }
+
+                page == 3 -> {
+                    SpotifyScreen(
+                        spotify = spotify,
+                        onConnect = onConnectSpotify,
+                        onRefresh = {
+                            scope.launch {
+                                spotify.loadLibrary()
+                            }
+                        },
+                        onPlay = { uri ->
+                            scope.launch {
+                                spotify.play(uri)
+                            }
+                        }
+                    )
                 }
             }
         }
-    }
-}
 
-@OptIn(ExperimentalFoundationApi::class)
-@Composable
-private fun TimePanel(
-    page: Int,
-    onPageChange: (Int) -> Unit,
-    now: LocalDateTime,
-    use24h: Boolean,
-    showSeconds: Boolean,
-    running: Boolean,
-    elapsed: Long,
-    laps: List<String>,
-    onToggle: () -> Unit,
-    onReset: () -> Unit,
-    onLap: () -> Unit,
-    onLongPress: () -> Unit,
-    modifier: Modifier = Modifier
-) {
-    Surface(
-        modifier = modifier.fillMaxSize(),
-        color = Panel,
-        shape = RoundedCornerShape(28.dp),
-        border = androidx.compose.foundation.BorderStroke(
-            1.dp,
-            Color.White.copy(alpha = 0.06f)
-        )
-    ) {
-        Box(Modifier.fillMaxSize()) {
-            VerticalPage(
-                page = page,
-                modifier = Modifier.fillMaxSize()
-            ) { current ->
-                when (current) {
-                    0 -> {
-                        Column(
-                            Modifier
-                                .fillMaxSize()
-                                .combinedClickable(
-                                    onClick = {},
-                                    onLongClick = onLongPress
-                                )
-                                .padding(20.dp),
-                            horizontalAlignment = Alignment.CenterHorizontally,
-                            verticalArrangement = Arrangement.Center
-                        ) {
-                            Text(
-                                now.format(
-                                    DateTimeFormatter.ofPattern(
-                                        "EEEE, dd MMMM",
-                                        Locale.getDefault()
-                                    )
-                                ).uppercase(),
-                                color = Muted,
-                                fontSize = 11.sp,
-                                letterSpacing = 2.sp
-                            )
-
-                            Spacer(Modifier.height(24.dp))
-
-                            Text(
-                                now.format(
-                                    DateTimeFormatter.ofPattern(
-                                        if (use24h) "HH:mm" else "h:mm",
-                                        Locale.getDefault()
-                                    )
-                                ),
-                                color = Silver,
-                                fontSize = 65.sp,
-                                fontWeight = FontWeight.ExtraLight,
-                                letterSpacing = (-3).sp,
-                                maxLines = 1
-                            )
-
-                            if (!use24h) {
-                                Text(
-                                    now.format(
-                                        DateTimeFormatter.ofPattern("a")
-                                    ).uppercase(),
-                                    color = Muted,
-                                    fontSize = 13.sp,
-                                    letterSpacing = 4.sp
-                                )
-                            }
-
-                            if (showSeconds) {
-                                Spacer(Modifier.height(12.dp))
-                                Text(
-                                    now.format(
-                                        DateTimeFormatter.ofPattern("ss")
-                                    ),
-                                    color = Green,
-                                    fontSize = 17.sp,
-                                    letterSpacing = 5.sp
-                                )
-                            }
-
-                            Spacer(Modifier.height(25.dp))
-                            Text(
-                                "LONG PRESS FOR SETTINGS",
-                                color = Color(0xFF596367),
-                                fontSize = 8.sp,
-                                letterSpacing = 1.5.sp
-                            )
-                        }
-                    }
-
-                    1 -> {
-                        Column(
-                            Modifier
-                                .fillMaxSize()
-                                .padding(20.dp),
-                            horizontalAlignment = Alignment.CenterHorizontally,
-                            verticalArrangement = Arrangement.Center
-                        ) {
-                            Text(
-                                "STOPWATCH",
-                                color = Muted,
-                                fontSize = 11.sp,
-                                letterSpacing = 3.sp
-                            )
-
-                            Spacer(Modifier.height(24.dp))
-
-                            Text(
-                                formatElapsed(elapsed),
-                                color = Silver,
-                                fontSize = 43.sp,
-                                fontWeight = FontWeight.Light,
-                                maxLines = 1
-                            )
-
-                            Spacer(Modifier.height(12.dp))
-
-                            Text(
-                                if (running) "RUNNING" else "READY",
-                                color = if (running) Green else Muted,
-                                fontSize = 10.sp,
-                                letterSpacing = 3.sp
-                            )
-
-                            Spacer(Modifier.height(30.dp))
-
-                            Row(
-                                horizontalArrangement = Arrangement.spacedBy(10.dp),
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                CircleControl(
-                                    text = if (running) "Ⅱ" else "▶",
-                                    onClick = onToggle,
-                                    active = true
-                                )
-                                CircleControl(
-                                    text = "↺",
-                                    onClick = onReset
-                                )
-                                CircleControl(
-                                    text = "＋",
-                                    onClick = onLap,
-                                    enabled = running
-                                )
-                            }
-                        }
-                    }
-
-                    else -> {
-                        Column(
-                            Modifier
-                                .fillMaxSize()
-                                .padding(22.dp)
-                        ) {
-                            Text(
-                                "SESSION HISTORY",
-                                color = Muted,
-                                fontSize = 11.sp,
-                                letterSpacing = 2.sp
-                            )
-
-                            Spacer(Modifier.height(20.dp))
-
-                            if (laps.isEmpty()) {
-                                Box(
-                                    Modifier.fillMaxSize(),
-                                    contentAlignment = Alignment.Center
-                                ) {
-                                    Text(
-                                        "No saved laps",
-                                        color = Muted,
-                                        fontSize = 16.sp
-                                    )
-                                }
-                            } else {
-                                laps.reversed().forEachIndexed { index, item ->
-                                    Row(
-                                        Modifier
-                                            .fillMaxWidth()
-                                            .padding(vertical = 12.dp),
-                                        horizontalArrangement = Arrangement.SpaceBetween
-                                    ) {
-                                        Text(
-                                            "LAP ${laps.size - index}",
-                                            color = Muted,
-                                            fontSize = 12.sp
-                                        )
-                                        Text(
-                                            item,
-                                            color = Silver,
-                                            fontSize = 15.sp
-                                        )
-                                    }
-                                    HorizontalDivider(
-                                        color = Color.White.copy(alpha = 0.07f)
-                                    )
-                                }
-                            }
-                        }
-                    }
+        // Invisible navigation areas at the actual display corners.
+        Box(
+            modifier = Modifier
+                .align(Alignment.TopStart)
+                .size(width = width * 0.18f, height = height * 0.12f)
+                .clickable {
+                    page = (page - 1).coerceAtLeast(0)
                 }
-            }
-        }
+        )
+
+        Box(
+            modifier = Modifier
+                .align(Alignment.TopEnd)
+                .size(width = width * 0.18f, height = height * 0.12f)
+                .clickable {
+                    page = (page + 1).coerceAtMost(3)
+                }
+        )
+
+        Box(
+            modifier = Modifier
+                .align(Alignment.BottomStart)
+                .size(width = width * 0.18f, height = height * 0.12f)
+                .clickable {
+                    page = (page - 1).coerceAtLeast(0)
+                }
+        )
+
+        Box(
+            modifier = Modifier
+                .align(Alignment.BottomEnd)
+                .size(width = width * 0.18f, height = height * 0.12f)
+                .clickable {
+                    page = (page + 1).coerceAtMost(3)
+                }
+        )
+
+        // Long press the centre of the screen to open settings.
+        Box(
+            modifier = Modifier
+                .align(Alignment.Center)
+                .fillMaxWidth(0.55f)
+                .fillMaxHeight(0.55f)
+                .pointerInput(Unit) {
+                    detectTapGestures(
+                        onLongPress = {
+                            settingsOpen = true
+                        }
+                    )
+                }
+        )
     }
 }
 
 @Composable
-private fun CircleControl(
-    text: String,
-    onClick: () -> Unit,
-    active: Boolean = false,
-    enabled: Boolean = true
-) {
-    Box(
-        Modifier
-            .size(52.dp)
-            .clip(CircleShape)
-            .background(
-                if (active) Green else Color.White.copy(alpha = 0.07f)
-            )
-            .clickable(enabled = enabled, onClick = onClick),
-        contentAlignment = Alignment.Center
+private fun ClockScreen(time: Long) {
+    val date = remember(time) {
+        java.text.SimpleDateFormat(
+            "EEEE, d MMMM",
+            Locale.getDefault()
+        ).format(java.util.Date(time))
+    }
+
+    val clock = remember(time) {
+        java.text.SimpleDateFormat(
+            "HH:mm",
+            Locale.getDefault()
+        ).format(java.util.Date(time))
+    }
+
+    Column(
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.Center
     ) {
         Text(
-            text,
-            color = if (active) Color.Black else Silver,
-            fontSize = 20.sp
+            text = date.uppercase(Locale.getDefault()),
+            color = Muted,
+            fontSize = 13.sp,
+            letterSpacing = 3.sp
         )
-    }
-}
 
-private fun formatElapsed(ms: Long): String {
-    val total = ms.coerceAtLeast(0L)
-    val minutes = (total / 60000) % 60
-    val seconds = (total / 1000) % 60
-    val tenth = (total / 100) % 10
-    val hours = total / 3600000
+        Spacer(Modifier.height(22.dp))
 
-    return if (hours > 0) {
-        String.format(
-            Locale.US,
-            "%02d:%02d:%02d.%d",
-            hours,
-            minutes,
-            seconds,
-            tenth
+        Text(
+            text = clock,
+            color = Accent,
+            fontSize = 82.sp,
+            fontWeight = FontWeight.Light,
+            letterSpacing = (-4).sp,
+            textAlign = TextAlign.Center
         )
-    } else {
-        String.format(
-            Locale.US,
-            "%02d:%02d.%d",
-            minutes,
-            seconds,
-            tenth
+
+        Spacer(Modifier.height(18.dp))
+
+        Text(
+            text = "STANDBY",
+            color = Muted,
+            fontSize = 11.sp,
+            letterSpacing = 5.sp
         )
     }
 }
 
 @Composable
-private fun SettingsDialog(
-    use24h: Boolean,
-    on24hChange: (Boolean) -> Unit,
-    showSeconds: Boolean,
-    onSecondsChange: (Boolean) -> Unit,
-    onDismiss: () -> Unit
+private fun StopwatchScreen(
+    elapsed: Long,
+    running: Boolean,
+    onStart: () -> Unit,
+    onPause: () -> Unit,
+    onReset: () -> Unit
 ) {
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        containerColor = Color(0xFF1A2023),
-        title = {
-            Text("Settings", color = Silver)
-        },
-        text = {
-            Column(verticalArrangement = Arrangement.spacedBy(18.dp)) {
-                Row(
-                    Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween
-                ) {
-                    Text("24-hour clock", color = Silver)
-                    Switch(use24h, on24hChange)
+    val totalSeconds = elapsed / 1000
+    val minutes = totalSeconds / 60
+    val seconds = totalSeconds % 60
+    val centiseconds = (elapsed % 1000) / 10
+
+    Column(
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.Center
+    ) {
+        Text(
+            text = "STOPWATCH",
+            color = Muted,
+            fontSize = 12.sp,
+            letterSpacing = 4.sp
+        )
+
+        Spacer(Modifier.height(30.dp))
+
+        Text(
+            text = String.format(
+                Locale.getDefault(),
+                "%02d:%02d.%02d",
+                minutes,
+                seconds,
+                centiseconds
+            ),
+            color = Accent,
+            fontSize = 55.sp,
+            fontWeight = FontWeight.Light
+        )
+
+        Spacer(Modifier.height(38.dp))
+
+        Row(
+            horizontalArrangement = Arrangement.spacedBy(30.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text(
+                text = "RESET",
+                color = Muted,
+                fontSize = 13.sp,
+                modifier = Modifier.clickable {
+                    onReset()
+                }
+            )
+
+            Text(
+                text = if (running) "PAUSE" else "START",
+                color = Accent,
+                fontSize = 15.sp,
+                fontWeight = FontWeight.Medium,
+                modifier = Modifier.clickable {
+                    if (running) onPause() else onStart()
+                }
+            )
+        }
+    }
+}
+
+@Composable
+private fun MusicScreen(
+    spotify: SpotifyClient,
+    onPrevious: () -> Unit,
+    onPlayPause: () -> Unit,
+    onNext: () -> Unit,
+    onRefresh: () -> Unit
+) {
+    Column(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.Center
+    ) {
+        Text(
+            text = "NOW PLAYING",
+            color = Muted,
+            fontSize = 12.sp,
+            letterSpacing = 4.sp
+        )
+
+        Spacer(Modifier.height(35.dp))
+
+        Box(
+            modifier = Modifier
+                .size(190.dp)
+                .background(Panel, RoundedCornerShape(24.dp)),
+            contentAlignment = Alignment.Center
+        ) {
+            Text(
+                text = "♫",
+                color = Accent,
+                fontSize = 76.sp
+            )
+        }
+
+        Spacer(Modifier.height(30.dp))
+
+        Text(
+            text = spotify.currentTrack,
+            color = Accent,
+            fontSize = 22.sp,
+            fontWeight = FontWeight.Medium,
+            textAlign = TextAlign.Center
+        )
+
+        Spacer(Modifier.height(8.dp))
+
+        Text(
+            text = spotify.currentArtist,
+            color = Muted,
+            fontSize = 15.sp
+        )
+
+        Spacer(Modifier.height(35.dp))
+
+        Row(
+            horizontalArrangement = Arrangement.spacedBy(35.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text(
+                "PREV",
+                color = Accent,
+                modifier = Modifier.clickable { onPrevious() }
+            )
+
+            Text(
+                "PLAY / PAUSE",
+                color = Accent,
+                fontWeight = FontWeight.Bold,
+                modifier = Modifier.clickable { onPlayPause() }
+            )
+
+            Text(
+                "NEXT",
+                color = Accent,
+                modifier = Modifier.clickable { onNext() }
+            )
+        }
+
+        Spacer(Modifier.height(25.dp))
+
+        Text(
+            text = "REFRESH",
+            color = Muted,
+            fontSize = 11.sp,
+            letterSpacing = 2.sp,
+            modifier = Modifier.clickable { onRefresh() }
+        )
+    }
+}
+
+@Composable
+private fun SpotifyScreen(
+    spotify: SpotifyClient,
+    onConnect: () -> Unit,
+    onRefresh: () -> Unit,
+    onPlay: (String) -> Unit
+) {
+    Column(
+        modifier = Modifier.fillMaxSize(),
+        horizontalAlignment = Alignment.CenterHorizontally
+    ) {
+        Text(
+            text = "SPOTIFY",
+            color = Accent,
+            fontSize = 23.sp,
+            fontWeight = FontWeight.Light,
+            letterSpacing = 5.sp
+        )
+
+        Spacer(Modifier.height(12.dp))
+
+        Text(
+            text = spotify.message,
+            color = Muted,
+            fontSize = 12.sp,
+            textAlign = TextAlign.Center
+        )
+
+        Spacer(Modifier.height(18.dp))
+
+        if (!spotify.connected) {
+            Text(
+                text = "CONNECT SPOTIFY",
+                color = Accent,
+                fontSize = 14.sp,
+                modifier = Modifier.clickable { onConnect() }
+            )
+        } else {
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(25.dp)
+            ) {
+                Text(
+                    text = "REFRESH",
+                    color = Accent,
+                    fontSize = 12.sp,
+                    modifier = Modifier.clickable { onRefresh() }
+                )
+
+                Text(
+                    text = "CONNECTED",
+                    color = Color(0xFF9CC9A8),
+                    fontSize = 12.sp
+                )
+            }
+
+            Spacer(Modifier.height(20.dp))
+
+            LazyColumn(
+                modifier = Modifier.fillMaxWidth(),
+                contentPadding = PaddingValues(bottom = 30.dp)
+            ) {
+                item {
+                    Text(
+                        text = "YOUR PLAYLISTS",
+                        color = Muted,
+                        fontSize = 11.sp,
+                        letterSpacing = 3.sp,
+                        modifier = Modifier.padding(
+                            top = 10.dp,
+                            bottom = 12.dp
+                        )
+                    )
                 }
 
-                Row(
-                    Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween
-                ) {
-                    Text("Show seconds", color = Silver)
-                    Switch(showSeconds, onSecondsChange)
+                items(spotify.playlists) { playlist ->
+                    SpotifyListItem(
+                        name = playlist.name,
+                        subtitle = playlist.subtitle,
+                        onClick = { onPlay(playlist.uri) }
+                    )
+                }
+
+                item {
+                    Spacer(Modifier.height(18.dp))
+                    Text(
+                        text = "LIKED SONGS",
+                        color = Muted,
+                        fontSize = 11.sp,
+                        letterSpacing = 3.sp,
+                        modifier = Modifier.padding(
+                            top = 10.dp,
+                            bottom = 12.dp
+                        )
+                    )
+                }
+
+                items(spotify.tracks) { track ->
+                    SpotifyListItem(
+                        name = track.name,
+                        subtitle = track.subtitle,
+                        onClick = { onPlay(track.uri) }
+                    )
                 }
             }
-        },
-        confirmButton = {
-            TextButton(onClick = onDismiss) {
-                Text("DONE", color = Green)
-            }
         }
-    )
+    }
+}
+
+@Composable
+private fun SpotifyListItem(
+    name: String,
+    subtitle: String,
+    onClick: () -> Unit
+) {
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable { onClick() }
+            .padding(vertical = 12.dp)
+    ) {
+        Text(
+            text = name,
+            color = Accent,
+            fontSize = 15.sp,
+            fontWeight = FontWeight.Medium
+        )
+
+        Spacer(Modifier.height(4.dp))
+
+        Text(
+            text = subtitle,
+            color = Muted,
+            fontSize = 12.sp
+        )
+
+        Spacer(Modifier.height(10.dp))
+
+        HorizontalDivider(
+            color = Color(0xFF252C38),
+            thickness = 0.7.dp
+        )
+    }
+}
+
+@Composable
+private fun SettingsScreen(
+    onClose: () -> Unit
+) {
+    Column(
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.Center
+    ) {
+        Text(
+            text = "SETTINGS",
+            color = Accent,
+            fontSize = 22.sp,
+            letterSpacing = 5.sp
+        )
+
+        Spacer(Modifier.height(35.dp))
+
+        Text(
+            text = "STANDBY",
+            color = Muted,
+            fontSize = 13.sp
+        )
+
+        Spacer(Modifier.height(35.dp))
+
+        Text(
+            text = "CLOSE",
+            color = Accent,
+            fontSize = 14.sp,
+            modifier = Modifier.clickable { onClose() }
+        )
+    }
 }
