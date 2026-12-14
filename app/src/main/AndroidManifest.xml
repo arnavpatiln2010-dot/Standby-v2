@@ -6,8 +6,6 @@
     <application
         android:allowBackup="true"
         android:label="StandBy"
-        android:icon="@mipmap/ic_launcher"
-        android:roundIcon="@mipmap/ic_launcher"
         android:theme="@android:style/Theme.Material.NoActionBar"
         android:supportsRtl="true">
 
@@ -33,5 +31,7 @@
             </intent-filter>
 
         </activity>
+
     </application>
+
 </manifest>
