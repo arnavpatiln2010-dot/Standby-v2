@@ -5,6 +5,9 @@ import android.content.Intent
 import android.net.Uri
 import android.os.Bundle
 import android.os.SystemClock
+import android.util.Base64
+import android.view.View
+import android.view.WindowManager
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.compose.foundation.background
@@ -15,7 +18,8 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.*
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Text
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -35,7 +39,6 @@ import java.net.URL
 import java.net.URLEncoder
 import java.security.MessageDigest
 import java.security.SecureRandom
-import java.util.Base64
 import java.util.Locale
 import kotlin.math.abs
 
@@ -55,12 +58,14 @@ class MainActivity : ComponentActivity() {
         enableImmersiveMode()
         handleSpotifyIntent(intent)
 
-        window.addFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
 
         setContent {
             StandByApp(
                 spotify = spotify,
-                onConnectSpotify = { startActivity(spotify.createLoginIntent()) }
+                onConnectSpotify = {
+                    startActivity(spotify.createLoginIntent())
+                }
             )
         }
     }
@@ -73,6 +78,7 @@ class MainActivity : ComponentActivity() {
 
     private fun handleSpotifyIntent(intent: Intent?) {
         val uri = intent?.data ?: return
+
         if (uri.scheme != "standby" || uri.host != "spotify-callback") return
 
         val code = uri.getQueryParameter("code")
@@ -80,7 +86,7 @@ class MainActivity : ComponentActivity() {
         val error = uri.getQueryParameter("error")
 
         if (error != null) {
-            spotify.setMessage("Spotify login cancelled or denied.")
+            spotify.updateMessage("Spotify login cancelled or denied.")
             return
         }
 
@@ -94,15 +100,15 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    @Suppress("DEPRECATION")
     private fun enableImmersiveMode() {
-        @Suppress("DEPRECATION")
         window.decorView.systemUiVisibility = (
-            android.view.View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY
-                or android.view.View.SYSTEM_UI_FLAG_FULLSCREEN
-                or android.view.View.SYSTEM_UI_FLAG_HIDE_NAVIGATION
-                or android.view.View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN
-                or android.view.View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION
-                or android.view.View.SYSTEM_UI_FLAG_LAYOUT_STABLE
+            View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY
+                or View.SYSTEM_UI_FLAG_FULLSCREEN
+                or View.SYSTEM_UI_FLAG_HIDE_NAVIGATION
+                or View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN
+                or View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION
+                or View.SYSTEM_UI_FLAG_LAYOUT_STABLE
             )
     }
 
@@ -122,19 +128,35 @@ private data class SpotifyItem(
 private class SpotifyClient(context: Context) {
 
     companion object {
-        private const val CLIENT_ID = "aa6b1d1ccb9549e9b7db51bd03dfdd18"
-        private const val REDIRECT_URI = "standby://spotify-callback"
-        private const val AUTH_URL = "https://accounts.spotify.com/authorize"
-        private const val TOKEN_URL = "https://accounts.spotify.com/api/token"
-        private const val API_URL = "https://api.spotify.com/v1"
+        private const val CLIENT_ID =
+            "aa6b1d1ccb9549e9b7db51bd03dfdd18"
+
+        private const val REDIRECT_URI =
+            "standby://spotify-callback"
+
+        private const val AUTH_URL =
+            "https://accounts.spotify.com/authorize"
+
+        private const val TOKEN_URL =
+            "https://accounts.spotify.com/api/token"
+
+        private const val API_URL =
+            "https://api.spotify.com/v1"
     }
 
-    private val prefs = context.getSharedPreferences("standby_spotify", Context.MODE_PRIVATE)
+    private val prefs = context.getSharedPreferences(
+        "standby_spotify",
+        Context.MODE_PRIVATE
+    )
 
-    var connected by mutableStateOf(prefs.getString("access_token", null) != null)
+    var connected by mutableStateOf(
+        prefs.getString("access_token", null) != null
+    )
         private set
 
-    var message by mutableStateOf("Connect Spotify to load your music.")
+    var message by mutableStateOf(
+        "Connect Spotify to load your music."
+    )
         private set
 
     var playlists by mutableStateOf<List<SpotifyItem>>(emptyList())
@@ -155,16 +177,27 @@ private class SpotifyClient(context: Context) {
     private fun encode(value: String): String =
         URLEncoder.encode(value, "UTF-8")
 
+    private fun base64Url(bytes: ByteArray): String =
+        Base64.encodeToString(
+            bytes,
+            Base64.URL_SAFE or Base64.NO_WRAP or Base64.NO_PADDING
+        )
+
     private fun randomVerifier(): String {
         val bytes = ByteArray(64)
         SecureRandom().nextBytes(bytes)
-        return Base64.getUrlEncoder().withoutPadding().encodeToString(bytes)
+        return base64Url(bytes)
     }
 
     private fun challenge(verifier: String): String {
         val digest = MessageDigest.getInstance("SHA-256")
             .digest(verifier.toByteArray(Charsets.UTF_8))
-        return Base64.getUrlEncoder().withoutPadding().encodeToString(digest)
+
+        return base64Url(digest)
+    }
+
+    fun updateMessage(value: String) {
+        message = value
     }
 
     fun createLoginIntent(): Intent {
@@ -197,15 +230,17 @@ private class SpotifyClient(context: Context) {
         return Intent(Intent.ACTION_VIEW, Uri.parse(url))
     }
 
-    fun setMessage(value: String) {
-        message = value
-    }
-
-    suspend fun exchangeCode(code: String, returnedState: String): Boolean {
+    suspend fun exchangeCode(
+        code: String,
+        returnedState: String
+    ): Boolean {
         val savedState = prefs.getString("oauth_state", null)
         val verifier = prefs.getString("pkce_verifier", null)
 
-        if (savedState == null || savedState != returnedState || verifier == null) {
+        if (savedState == null ||
+            savedState != returnedState ||
+            verifier == null
+        ) {
             message = "Spotify login verification failed. Try again."
             return false
         }
@@ -221,20 +256,27 @@ private class SpotifyClient(context: Context) {
                 )
             )
 
-            val response = postToken(body)
+            val response = withContext(Dispatchers.IO) {
+                tokenRequest(body)
+            }
+
             saveTokens(response)
             connected = true
             message = "Spotify connected."
             true
         } catch (e: Exception) {
-            message = "Spotify login failed: ${e.message ?: "Unknown error"}"
+            message = "Spotify login failed: ${e.message}"
             false
         }
     }
 
     private fun saveTokens(json: JSONObject) {
         val access = json.getString("access_token")
-        val refresh = json.optString("refresh_token", prefs.getString("refresh_token", ""))
+        val refresh = json.optString(
+            "refresh_token",
+            prefs.getString("refresh_token", "")
+        )
+
         val expires = System.currentTimeMillis() +
             json.optLong("expires_in", 3600L) * 1000L
 
@@ -245,60 +287,71 @@ private class SpotifyClient(context: Context) {
             .apply()
     }
 
-    private fun postToken(body: String): JSONObject = tokenRequest(body)
+    private fun formBody(values: Map<String, String>): String {
+        return values.entries.joinToString("&") {
+            "${encode(it.key)}=${encode(it.value)}"
+        }
+    }
 
     private fun tokenRequest(body: String): JSONObject {
-        val connection = URL(TOKEN_URL).openConnection() as HttpURLConnection
+        val connection =
+            URL(TOKEN_URL).openConnection() as HttpURLConnection
+
         connection.requestMethod = "POST"
         connection.doOutput = true
+        connection.connectTimeout = 15000
+        connection.readTimeout = 15000
+
         connection.setRequestProperty(
             "Content-Type",
             "application/x-www-form-urlencoded"
         )
-        connection.connectTimeout = 15000
-        connection.readTimeout = 15000
 
         connection.outputStream.use {
             it.write(body.toByteArray(Charsets.UTF_8))
         }
 
         val code = connection.responseCode
+
         val stream = if (code in 200..299) {
             connection.inputStream
         } else {
             connection.errorStream
         }
 
-        val text = stream?.bufferedReader()?.use { it.readText() } ?: "{}"
+        val response = stream?.bufferedReader()?.use {
+            it.readText()
+        } ?: "{}"
+
         connection.disconnect()
 
         if (code !in 200..299) {
-            throw Exception("Token request failed ($code): $text")
+            throw Exception("Token request failed ($code): $response")
         }
-        return JSONObject(text)
+
+        return JSONObject(response)
     }
 
-    private fun formBody(values: Map<String, String>): String =
-        values.entries.joinToString("&") {
-            "${encode(it.key)}=${encode(it.value)}"
-        }
+    private suspend fun refreshAccessToken(): Boolean {
+        return withContext(Dispatchers.IO) {
+            val refresh = prefs.getString("refresh_token", null)
+                ?: return@withContext false
 
-    private suspend fun refreshAccessToken(): Boolean = withContext(Dispatchers.IO) {
-        val refresh = prefs.getString("refresh_token", null) ?: return@withContext false
-
-        try {
-            val body = formBody(
-                mapOf(
-                    "client_id" to CLIENT_ID,
-                    "grant_type" to "refresh_token",
-                    "refresh_token" to refresh
+            try {
+                val body = formBody(
+                    mapOf(
+                        "client_id" to CLIENT_ID,
+                        "grant_type" to "refresh_token",
+                        "refresh_token" to refresh
+                    )
                 )
-            )
-            val response = tokenRequest(body)
-            saveTokens(response)
-            true
-        } catch (_: Exception) {
-            false
+
+                val response = tokenRequest(body)
+                saveTokens(response)
+                true
+            } catch (_: Exception) {
+                false
+            }
         }
     }
 
@@ -313,21 +366,32 @@ private class SpotifyClient(context: Context) {
             ?: throw Exception("Connect Spotify first.")
 
         val expires = prefs.getLong("expires_at", 0L)
+
         if (System.currentTimeMillis() >= expires - 60000L) {
             if (refreshAccessToken()) {
                 token = prefs.getString("access_token", token) ?: token
             }
         }
 
-        val connection = URL("$API_URL$path").openConnection() as HttpURLConnection
+        val connection =
+            URL("$API_URL$path").openConnection() as HttpURLConnection
+
         connection.requestMethod = method
         connection.connectTimeout = 15000
         connection.readTimeout = 15000
-        connection.setRequestProperty("Authorization", "Bearer $token")
+
+        connection.setRequestProperty(
+            "Authorization",
+            "Bearer $token"
+        )
 
         if (body != null) {
             connection.doOutput = true
-            connection.setRequestProperty("Content-Type", "application/json")
+            connection.setRequestProperty(
+                "Content-Type",
+                "application/json"
+            )
+
             connection.outputStream.use {
                 it.write(body.toByteArray(Charsets.UTF_8))
             }
@@ -337,9 +401,11 @@ private class SpotifyClient(context: Context) {
 
         if (code == 401 && retry) {
             connection.disconnect()
+
             if (refreshAccessToken()) {
                 return@withContext api(path, method, body, false)
             }
+
             throw Exception("Spotify session expired. Connect again.")
         }
 
@@ -354,7 +420,10 @@ private class SpotifyClient(context: Context) {
             connection.errorStream
         }
 
-        val response = stream?.bufferedReader()?.use { it.readText() } ?: ""
+        val response = stream?.bufferedReader()?.use {
+            it.readText()
+        } ?: ""
+
         connection.disconnect()
 
         if (code !in 200..299) {
@@ -366,13 +435,18 @@ private class SpotifyClient(context: Context) {
 
     suspend fun loadLibrary() {
         try {
-            val playlistJson = JSONObject(api("/me/playlists?limit=50"))
+            val playlistJson = JSONObject(
+                api("/me/playlists?limit=50")
+            )
+
             val playlistItems = playlistJson.optJSONArray("items")
             val playlistList = mutableListOf<SpotifyItem>()
 
             if (playlistItems != null) {
                 for (i in 0 until playlistItems.length()) {
-                    val item = playlistItems.optJSONObject(i) ?: continue
+                    val item = playlistItems.optJSONObject(i)
+                        ?: continue
+
                     playlistList.add(
                         SpotifyItem(
                             id = item.optString("id"),
@@ -384,18 +458,31 @@ private class SpotifyClient(context: Context) {
                 }
             }
 
-            val savedJson = JSONObject(api("/me/tracks?limit=50"))
+            val savedJson = JSONObject(
+                api("/me/tracks?limit=50")
+            )
+
             val savedItems = savedJson.optJSONArray("items")
             val savedList = mutableListOf<SpotifyItem>()
 
             if (savedItems != null) {
                 for (i in 0 until savedItems.length()) {
-                    val entry = savedItems.optJSONObject(i) ?: continue
-                    val track = entry.optJSONObject("track") ?: continue
+                    val entry = savedItems.optJSONObject(i)
+                        ?: continue
+
+                    val track = entry.optJSONObject("track")
+                        ?: continue
+
                     val artists = track.optJSONArray("artists")
-                    val artist = if (artists != null && artists.length() > 0) {
-                        artists.optJSONObject(0)?.optString("name").orEmpty()
-                    } else ""
+
+                    val artist = if (
+                        artists != null && artists.length() > 0
+                    ) {
+                        artists.optJSONObject(0)
+                            ?.optString("name").orEmpty()
+                    } else {
+                        ""
+                    }
 
                     savedList.add(
                         SpotifyItem(
@@ -412,7 +499,9 @@ private class SpotifyClient(context: Context) {
             tracks = savedList
             connected = true
             message = "Your Spotify library is ready."
+
             refreshCurrentlyPlaying()
+
         } catch (e: Exception) {
             message = e.message ?: "Couldn't load Spotify library."
         }
@@ -421,6 +510,7 @@ private class SpotifyClient(context: Context) {
     suspend fun refreshCurrentlyPlaying() {
         try {
             val response = api("/me/player/currently-playing")
+
             if (response.isBlank()) {
                 currentTrack = "Nothing playing"
                 currentArtist = ""
@@ -430,6 +520,7 @@ private class SpotifyClient(context: Context) {
 
             val root = JSONObject(response)
             val item = root.optJSONObject("item")
+
             if (item == null) {
                 currentTrack = "Nothing playing"
                 currentArtist = ""
@@ -438,15 +529,30 @@ private class SpotifyClient(context: Context) {
             }
 
             currentTrack = item.optString("name", "Unknown track")
-            val artists = item.optJSONArray("artists")
-            currentArtist = if (artists != null && artists.length() > 0) {
-                artists.optJSONObject(0)?.optString("name").orEmpty()
-            } else ""
 
-            val images = item.optJSONObject("album")?.optJSONArray("images")
-            currentAlbumArt = if (images != null && images.length() > 0) {
-                images.optJSONObject(0)?.optString("url").orEmpty()
-            } else ""
+            val artists = item.optJSONArray("artists")
+
+            currentArtist = if (
+                artists != null && artists.length() > 0
+            ) {
+                artists.optJSONObject(0)
+                    ?.optString("name").orEmpty()
+            } else {
+                ""
+            }
+
+            val images = item.optJSONObject("album")
+                ?.optJSONArray("images")
+
+            currentAlbumArt = if (
+                images != null && images.length() > 0
+            ) {
+                images.optJSONObject(0)
+                    ?.optString("url").orEmpty()
+            } else {
+                ""
+            }
+
         } catch (e: Exception) {
             message = e.message ?: "Couldn't refresh playback."
         }
@@ -455,16 +561,23 @@ private class SpotifyClient(context: Context) {
     suspend fun play(uri: String) {
         try {
             val payload = if (uri.startsWith("spotify:playlist:")) {
-                JSONObject().put("context_uri", uri).toString()
+                JSONObject()
+                    .put("context_uri", uri)
+                    .toString()
             } else {
-                JSONObject().put(
-                    "uris",
-                    org.json.JSONArray().put(uri)
-                ).toString()
+                JSONObject()
+                    .put(
+                        "uris",
+                        org.json.JSONArray().put(uri)
+                    )
+                    .toString()
             }
+
             api("/me/player/play", "PUT", payload)
+
             message = "Playback command sent."
             refreshCurrentlyPlaying()
+
         } catch (e: Exception) {
             message = e.message ?: "Couldn't start playback."
         }
@@ -472,26 +585,23 @@ private class SpotifyClient(context: Context) {
 
     suspend fun playbackCommand(command: String) {
         try {
-            val path = when (command) {
-                "pause" -> "/me/player/pause"
-                "next" -> "/me/player/next"
-                "previous" -> "/me/player/previous"
-                "play" -> "/me/player"
+            when (command) {
+                "pause" -> api("/me/player/pause", "PUT")
+                "next" -> api("/me/player/next", "POST")
+                "previous" -> api("/me/player/previous", "POST")
+                "play" -> api("/me/player/play", "PUT", "{}")
                 else -> return
             }
 
-            if (command == "play") {
-                api("/me/player/play", "PUT", "{}")
-            } else {
-                api(path, if (command == "pause") "PUT" else "POST")
-            }
             delay(500)
             refreshCurrentlyPlaying()
+
         } catch (e: Exception) {
             message = e.message ?: "Playback command failed."
         }
     }
 }
+
 @Composable
 private fun StandByApp(
     spotify: SpotifyClient,
@@ -500,7 +610,10 @@ private fun StandByApp(
     var page by remember { mutableIntStateOf(0) }
     var settingsOpen by remember { mutableStateOf(false) }
 
-    var currentTime by remember { mutableLongStateOf(System.currentTimeMillis()) }
+    var currentTime by remember {
+        mutableLongStateOf(System.currentTimeMillis())
+    }
+
     var stopwatchRunning by remember { mutableStateOf(false) }
     var stopwatchElapsed by remember { mutableLongStateOf(0L) }
     var stopwatchStart by remember { mutableLongStateOf(0L) }
@@ -532,6 +645,13 @@ private fun StandByApp(
         modifier = Modifier
             .fillMaxSize()
             .background(Background)
+            .pointerInput(Unit) {
+                detectTapGestures(
+                    onLongPress = {
+                        settingsOpen = true
+                    }
+                )
+            }
             .pointerInput(page) {
                 var totalDrag = 0f
 
@@ -543,9 +663,10 @@ private fun StandByApp(
                     },
                     onDragEnd = {
                         if (abs(totalDrag) > 55f) {
-                            page = when {
-                                totalDrag < 0 -> (page + 1).coerceAtMost(3)
-                                else -> (page - 1).coerceAtLeast(0)
+                            page = if (totalDrag < 0) {
+                                (page + 1).coerceAtMost(3)
+                            } else {
+                                (page - 1).coerceAtLeast(0)
                             }
                         }
                     }
@@ -564,9 +685,9 @@ private fun StandByApp(
         ) {
             when {
                 settingsOpen -> {
-                    SettingsScreen(
-                        onClose = { settingsOpen = false }
-                    )
+                    SettingsScreen {
+                        settingsOpen = false
+                    }
                 }
 
                 page == 0 -> {
@@ -579,7 +700,8 @@ private fun StandByApp(
                         running = stopwatchRunning,
                         onStart = {
                             stopwatchStart =
-                                SystemClock.elapsedRealtime() - stopwatchElapsed
+                                SystemClock.elapsedRealtime() -
+                                stopwatchElapsed
                             stopwatchRunning = true
                         },
                         onPause = {
@@ -637,7 +759,6 @@ private fun StandByApp(
             }
         }
 
-        // Invisible navigation areas at the actual display corners.
         Box(
             modifier = Modifier
                 .align(Alignment.TopStart)
@@ -671,21 +792,6 @@ private fun StandByApp(
                 .size(width = width * 0.18f, height = height * 0.12f)
                 .clickable {
                     page = (page + 1).coerceAtMost(3)
-                }
-        )
-
-        // Long press the centre of the screen to open settings.
-        Box(
-            modifier = Modifier
-                .align(Alignment.Center)
-                .fillMaxWidth(0.55f)
-                .fillMaxHeight(0.55f)
-                .pointerInput(Unit) {
-                    detectTapGestures(
-                        onLongPress = {
-                            settingsOpen = true
-                        }
-                    )
                 }
         )
     }
@@ -869,20 +975,26 @@ private fun MusicScreen(
             Text(
                 "PREV",
                 color = Accent,
-                modifier = Modifier.clickable { onPrevious() }
+                modifier = Modifier.clickable {
+                    onPrevious()
+                }
             )
 
             Text(
                 "PLAY / PAUSE",
                 color = Accent,
                 fontWeight = FontWeight.Bold,
-                modifier = Modifier.clickable { onPlayPause() }
+                modifier = Modifier.clickable {
+                    onPlayPause()
+                }
             )
 
             Text(
                 "NEXT",
                 color = Accent,
-                modifier = Modifier.clickable { onNext() }
+                modifier = Modifier.clickable {
+                    onNext()
+                }
             )
         }
 
@@ -893,7 +1005,9 @@ private fun MusicScreen(
             color = Muted,
             fontSize = 11.sp,
             letterSpacing = 2.sp,
-            modifier = Modifier.clickable { onRefresh() }
+            modifier = Modifier.clickable {
+                onRefresh()
+            }
         )
     }
 }
@@ -933,7 +1047,9 @@ private fun SpotifyScreen(
                 text = "CONNECT SPOTIFY",
                 color = Accent,
                 fontSize = 14.sp,
-                modifier = Modifier.clickable { onConnect() }
+                modifier = Modifier.clickable {
+                    onConnect()
+                }
             )
         } else {
             Row(
@@ -943,7 +1059,9 @@ private fun SpotifyScreen(
                     text = "REFRESH",
                     color = Accent,
                     fontSize = 12.sp,
-                    modifier = Modifier.clickable { onRefresh() }
+                    modifier = Modifier.clickable {
+                        onRefresh()
+                    }
                 )
 
                 Text(
@@ -976,12 +1094,15 @@ private fun SpotifyScreen(
                     SpotifyListItem(
                         name = playlist.name,
                         subtitle = playlist.subtitle,
-                        onClick = { onPlay(playlist.uri) }
+                        onClick = {
+                            onPlay(playlist.uri)
+                        }
                     )
                 }
 
                 item {
                     Spacer(Modifier.height(18.dp))
+
                     Text(
                         text = "LIKED SONGS",
                         color = Muted,
@@ -998,7 +1119,9 @@ private fun SpotifyScreen(
                     SpotifyListItem(
                         name = track.name,
                         subtitle = track.subtitle,
-                        onClick = { onPlay(track.uri) }
+                        onClick = {
+                            onPlay(track.uri)
+                        }
                     )
                 }
             }
@@ -1015,7 +1138,9 @@ private fun SpotifyListItem(
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .clickable { onClick() }
+            .clickable {
+                onClick()
+            }
             .padding(vertical = 12.dp)
     ) {
         Text(
@@ -1071,7 +1196,9 @@ private fun SettingsScreen(
             text = "CLOSE",
             color = Accent,
             fontSize = 14.sp,
-            modifier = Modifier.clickable { onClose() }
+            modifier = Modifier.clickable {
+                onClose()
+            }
         )
     }
 }
